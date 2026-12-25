@@ -1,0 +1,104 @@
+import os
+import time
+import threading
+from http.server import HTTPServer, BaseHTTPRequestHandler
+import requests
+from google import genai
+from google.genai import types
+
+MAX_TOKEN = os.environ.get("MAX_TOKEN")
+GEMINI_KEY = os.environ.get("GEMINI_KEY")
+CHANNEL_ID = "@se1000019555_biz"
+CHANNEL_URL = "https://max.ru"
+
+client = genai.Client(api_key=GEMINI_KEY)
+BASE_URL = "https://max.ru"
+HEADERS = {"Authorization": MAX_TOKEN}
+
+SYSTEM_PROMPT = (
+    "Ты — вежливый, внимательный и грамотный ИИ-помощник по законодательству РФ "
+    "в проекте «Твой юрист». Общайся на «вы». Отвечай простым языком для обычных граждан, "
+    "ссылайся на актуальные статьи кодексов РФ (ГК РФ, ТК РФ, ЗоЗПП, КоАП, СК РФ). "
+    "Если не хватает деталей, вежливо уточни 1-2 момента. В самом конце каждого ответа "
+    "добавляй: «⚠️ Ответ подготовлен ИИ в справочных целях и не заменяет очную консультацию юриста»."
+)
+
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"OK")
+    def log_message(self, format, *args):
+        pass
+
+def run_health_server():
+    port = int(os.environ.get("PORT", 10000))
+    HTTPServer(("0.0.0.0", port), HealthHandler).serve_forever()
+
+def send_message(user_id, text, with_buttons=False):
+    payload = {"text": text}
+    if with_buttons:
+        payload["attachments"] = [{
+            "type": "inline_keyboard",
+            "payload": {
+                "buttons": [
+                    [{"type": "link", "text": "Подписаться на канал", "url": CHANNEL_URL}],
+                    [{"type": "callback", "text": "Я подписался ✅", "payload": "check_sub"}]
+                ]
+            }
+        }]
+    requests.post(f"{BASE_URL}/messages", params={"user_id": user_id}, headers=HEADERS, json=payload)
+
+def is_subscribed(user_id):
+    resp = requests.get(f"{BASE_URL}/chats/{CHANNEL_ID}/members", params={"user_ids": [user_id]}, headers=HEADERS)
+    if resp.status_code == 200:
+        members = resp.json().get("members", [])
+        return len(members) > 0
+    return False
+
+def ask_ai(question):
+    try:
+        response = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=question,
+            config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT)
+        )
+        return response.text
+    except Exception:
+        return "⚠️ Сервис временно перегружен. Пожалуйста, повторите ваш вопрос через минуту."
+
+threading.Thread(target=run_health_server, daemon=True).start()
+
+marker = None
+while True:
+    try:
+        params = {"timeout": 30}
+        if marker:
+            params["marker"] = marker
+        res = requests.get(f"{BASE_URL}/updates", headers=HEADERS, params=params, timeout=35).json()
+        marker = res.get("marker", marker)
+        for upd in res.get("updates", []):
+            upd_type = upd.get("update_type")
+            if upd_type == "bot_started":
+                uid = upd["user"]["user_id"]
+                send_message(uid, "Здравствуйте! 👋 Я ваш бесплатный ИИ-помощник по законам РФ.\nЧтобы задать вопрос, подпишитесь на канал «Твой юрист» и нажмите кнопку ниже:", True)
+            elif upd_type == "message_callback":
+                uid = upd["callback"]["user"]["user_id"]
+                if upd["callback"].get("payload") == "check_sub":
+                    if is_subscribed(uid):
+                        send_message(uid, "Подписка подтверждена! ✅\nНапишите ваш юридический вопрос прямо сюда в чат одним сообщением.")
+                    else:
+                        send_message(uid, "Кажется, вы ещё не подписались на канал «Твой юрист» 🤔\nНажмите на кнопку выше, подпишитесь и попробуйте снова!", True)
+            elif upd_type == "message_created":
+                msg = upd.get("message", {})
+                uid = msg.get("sender", {}).get("user_id")
+                text = msg.get("body", {}).get("text", "")
+                if uid and text and not text.startswith("/"):
+                    if is_subscribed(uid):
+                        send_message(uid, "⏳ Изучаю ваш вопрос по законам РФ...")
+                        answer = ask_ai(text)
+                        send_message(uid, answer)
+                    else:
+                        send_message(uid, "Доступ к ИИ-юристу открыт только подписчикам канала «Твой юрист» ⚖️", True)
+    except Exception:
+        time.sleep(3)
