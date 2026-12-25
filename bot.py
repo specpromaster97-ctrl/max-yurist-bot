@@ -8,11 +8,10 @@ from google.genai import types
 
 MAX_TOKEN = os.environ.get("MAX_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_KEY")
-CHANNEL_ID = "@se1000019555_biz"
-CHANNEL_URL = "https://max.ru/se1000019555_biz"
+CHANNEL_URL = "https://max.ru"
 
 client = genai.Client(api_key=GEMINI_KEY)
-BASE_URL = "https://platform-api.max.ru"
+BASE_URL = "https://max.ru"
 HEADERS = {"Authorization": MAX_TOKEN}
 
 SYSTEM_PROMPT = (
@@ -35,6 +34,18 @@ def run_health_server():
     port = int(os.environ.get("PORT", 10000))
     HTTPServer(("0.0.0.0", port), HealthHandler).serve_forever()
 
+def get_channel_id():
+    try:
+        r = requests.get(f"{BASE_URL}/chats", headers=HEADERS).json()
+        for ch in r.get("chats", []):
+            if "se1000019555_biz" in str(ch.get("link", "")) or "Твой юрист" in str(ch.get("title", "")):
+                return ch.get("chat_id")
+    except Exception:
+        pass
+    return None
+
+CHANNEL_ID = get_channel_id()
+
 def send_message(user_id, text, with_buttons=False):
     payload = {"text": text}
     if with_buttons:
@@ -50,10 +61,18 @@ def send_message(user_id, text, with_buttons=False):
     requests.post(f"{BASE_URL}/messages", params={"user_id": user_id}, headers=HEADERS, json=payload)
 
 def is_subscribed(user_id):
-    resp = requests.get(f"{BASE_URL}/chats/{CHANNEL_ID}/members", params={"user_ids": [user_id]}, headers=HEADERS)
-    if resp.status_code == 200:
-        members = resp.json().get("members", [])
-        return len(members) > 0
+    global CHANNEL_ID
+    if not CHANNEL_ID:
+        CHANNEL_ID = get_channel_id()
+    if not CHANNEL_ID:
+        return True
+    try:
+        resp = requests.get(f"{BASE_URL}/chats/{CHANNEL_ID}/members", params={"user_ids": user_id}, headers=HEADERS)
+        if resp.status_code == 200:
+            members = resp.json().get("members", [])
+            return len(members) > 0
+    except Exception:
+        pass
     return False
 
 def ask_ai(question):
@@ -64,8 +83,8 @@ def ask_ai(question):
             config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT)
         )
         return response.text
-    except Exception:
-        return "⚠️ Сервис временно перегружен. Пожалуйста, повторите ваш вопрос через минуту."
+    except Exception as e:
+        return f"⚠️ Не удалось получить ответ от ИИ. Попробуйте ещё раз через минуту."
 
 threading.Thread(target=run_health_server, daemon=True).start()
 
@@ -83,8 +102,12 @@ while True:
                 uid = upd["user"]["user_id"]
                 send_message(uid, "Здравствуйте! 👋 Я ваш бесплатный ИИ-помощник по законам РФ.\nЧтобы задать вопрос, подпишитесь на канал «Твой юрист» и нажмите кнопку ниже:", True)
             elif upd_type == "message_callback":
-                uid = upd["callback"]["user"]["user_id"]
-                if upd["callback"].get("payload") == "check_sub":
+                cb = upd.get("callback", {})
+                cb_id = cb.get("callback_id")
+                uid = cb.get("user", {}).get("user_id")
+                if cb_id:
+                    requests.post(f"{BASE_URL}/answers", params={"callback_id": cb_id}, headers=HEADERS, json={})
+                if uid:
                     if is_subscribed(uid):
                         send_message(uid, "Подписка подтверждена! ✅\nНапишите ваш юридический вопрос прямо сюда в чат одним сообщением.")
                     else:
