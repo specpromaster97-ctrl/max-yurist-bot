@@ -18,9 +18,15 @@ SYSTEM_PROMPT = (
     "Ты — вежливый, внимательный и грамотный ИИ-помощник по законодательству РФ "
     "в проекте «Твой юрист». Общайся на «вы». Отвечай простым языком для обычных граждан, "
     "ссылайся на актуальные статьи кодексов РФ (ГК РФ, ТК РФ, ЗоЗПП, КоАП, СК РФ). "
-    "Если не хватает деталей, вежливо уточни 1-2 момента. В самом конце каждого ответа "
-    "добавляй: «⚠️ Ответ подготовлен ИИ в справочных целях и не заменяет очную консультацию юриста»."
+    "Помни контекст предыдущих сообщений пользователя в этом диалоге, чтобы давать точные "
+    "уточняющие ответы. Если для полного ответа не хватает деталей, вежливо уточни 1-2 момента. "
+    "В самом конце каждого ответа добавляй: "
+    "«⚠️ Ответ подготовлен ИИ в справочных целях и не заменяет очную консультацию юриста»."
 )
+
+# Хранилище истории диалогов в оперативной памяти: {user_id: [список сообщений]}
+user_histories = {}
+MAX_HISTORY_MESSAGES = 12
 
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -48,11 +54,14 @@ def clear_old_webhooks():
 def get_channel_id():
     try:
         r = requests.get(f"{BASE_URL}/chats", headers=HEADERS).json()
+        print("CHATS LIST:", r, flush=True)
         for ch in r.get("chats", []):
-            if "se1000019555_biz" in str(ch.get("link", "")) or "Твой юрист" in str(ch.get("title", "")):
+            title = str(ch.get("title", ""))
+            link = str(ch.get("link", ""))
+            if "Твой юрист" in title or "se1000019555_biz" in link:
                 return ch.get("chat_id")
-    except Exception:
-        pass
+    except Exception as e:
+        print("Get channel error:", e, flush=True)
     return None
 
 clear_old_webhooks()
@@ -78,27 +87,40 @@ def is_subscribed(user_id):
     if not CHANNEL_ID:
         CHANNEL_ID = get_channel_id()
     if not CHANNEL_ID:
-        return True
+        print("ERROR: CHANNEL_ID not found!", flush=True)
+        return False
     try:
-        resp = requests.get(f"{BASE_URL}/chats/{CHANNEL_ID}/members", params={"user_ids": user_id}, headers=HEADERS)
+        resp = requests.get(
+            f"{BASE_URL}/chats/{CHANNEL_ID}/members",
+            params={"user_ids": user_id},
+            headers=HEADERS
+        )
+        print(f"SUB CHECK user={user_id}: status={resp.status_code} body={resp.text}", flush=True)
         if resp.status_code == 200:
             members = resp.json().get("members", [])
             return len(members) > 0
-    except Exception:
-        pass
+    except Exception as e:
+        print("Sub check exception:", e, flush=True)
     return False
 
-def ask_ai(question):
+def ask_ai(user_id, question):
+    history = user_histories.get(user_id, [])
+    history.append(types.Content(role="user", parts=[types.Part.from_text(text=question)]))
+    if len(history) > MAX_HISTORY_MESSAGES:
+        history = history[-MAX_HISTORY_MESSAGES:]
     try:
         response = client.models.generate_content(
             model="gemini-3.5-flash-lite",
-            contents=question,
+            contents=history,
             config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT)
         )
-        return response.text
+        reply_text = response.text
+        history.append(types.Content(role="model", parts=[types.Part.from_text(text=reply_text)]))
+        user_histories[user_id] = history[-MAX_HISTORY_MESSAGES:]
+        return reply_text
     except Exception as e:
         print("AI Error:", e, flush=True)
-        return "⚠️ Не удалось получить ответ от ИИ. Попробуйте ещё раз через минуту."
+        return "⚠️ Не удалось получить ответ от ИИ. Попробуйте повторить ваш вопрос через минуту."
 
 threading.Thread(target=run_health_server, daemon=True).start()
 
@@ -111,11 +133,16 @@ while True:
         res = requests.get(f"{BASE_URL}/updates", headers=HEADERS, params=params, timeout=35).json()
         marker = res.get("marker", marker)
         for upd in res.get("updates", []):
-            print("UPDATE:", upd.get("update_type"), flush=True)
             upd_type = upd.get("update_type")
             if upd_type == "bot_started":
                 uid = upd["user"]["user_id"]
-                send_message(uid, "Здравствуйте! 👋 Я ваш бесплатный ИИ-помощник по законам РФ.\nЧтобы задать вопрос, подпишитесь на канал «Твой юрист» и нажмите кнопку ниже:", True)
+                user_histories.pop(uid, None)
+                send_message(
+                    uid,
+                    "Здравствуйте! 👋 Я ваш бесплатный ИИ-помощник по законам РФ.\n"
+                    "Чтобы задать вопрос, подпишитесь на канал «Твой юрист» и нажмите кнопку ниже:",
+                    True
+                )
             elif upd_type == "message_callback":
                 cb = upd.get("callback", {})
                 cb_id = cb.get("callback_id")
@@ -124,20 +151,44 @@ while True:
                     requests.post(f"{BASE_URL}/answers", params={"callback_id": cb_id}, headers=HEADERS, json={})
                 if uid:
                     if is_subscribed(uid):
-                        send_message(uid, "Подписка подтверждена! ✅\nНапишите ваш юридический вопрос прямо сюда в чат одним сообщением.")
+                        send_message(
+                            uid,
+                            "Подписка подтверждена! ✅\n"
+                            "Напишите ваш юридический вопрос прямо сюда в чат. Вы можете задавать уточняющие вопросы — я запоминаю ход нашей беседы."
+                        )
                     else:
-                        send_message(uid, "Кажется, вы ещё не подписались на канал «Твой юрист» 🤔\nНажмите на кнопку выше, подпишитесь и попробуйте снова!", True)
+                        send_message(
+                            uid,
+                            "Кажется, вы ещё не подписались на канал «Твой юрист» 🤔\n"
+                            "Нажмите на кнопку выше, подпишитесь и попробуйте снова!",
+                            True
+                        )
             elif upd_type == "message_created":
                 msg = upd.get("message", {})
                 uid = msg.get("sender", {}).get("user_id")
                 text = msg.get("body", {}).get("text", "")
-                if uid and text and not text.startswith("/"):
-                    if is_subscribed(uid):
-                        send_message(uid, "⏳ Изучаю ваш вопрос по законам РФ...")
-                        answer = ask_ai(text)
-                        send_message(uid, answer)
-                    else:
-                        send_message(uid, "Доступ к ИИ-юристу открыт только подписчикам канала «Твой юрист» ⚖️", True)
+                if not uid or not text:
+                    continue
+                if text.strip().lower() in ("/start", "/new", "новый вопрос"):
+                    user_histories.pop(uid, None)
+                    send_message(
+                        uid,
+                        "История предыдущего диалога очищена 🔄\n"
+                        "Чтобы начать консультацию, убедитесь, что вы подписаны на канал «Твой юрист», и задайте новый вопрос:",
+                        True
+                    )
+                    continue
+                if is_subscribed(uid):
+                    send_message(uid, "⏳ Изучаю ваш вопрос по законам РФ...")
+                    answer = ask_ai(uid, text)
+                    send_message(uid, answer)
+                else:
+                    send_message(
+                        uid,
+                        "Доступ к ИИ-юристу открыт только подписчикам канала «Твой юрист» ⚖️\n"
+                        "Подпишитесь по кнопке ниже и нажмите «Я подписался ✅»:",
+                        True
+                    )
     except Exception as e:
         print("Loop error:", e, flush=True)
         time.sleep(3)
