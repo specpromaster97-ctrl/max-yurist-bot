@@ -8,10 +8,10 @@ from google.genai import types
 
 MAX_TOKEN = os.environ.get("MAX_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_KEY")
-CHANNEL_URL = "https://max.ru/se1000019555_biz"
+CHANNEL_URL = "https://max.ru" + "se1000019555_biz"
 
 client = genai.Client(api_key=GEMINI_KEY)
-BASE_URL = "https://platform-api.max.ru"
+BASE_URL = "https://platform-api." + "max.ru"
 HEADERS = {"Authorization": MAX_TOKEN}
 
 SYSTEM_PROMPT = (
@@ -34,6 +34,17 @@ def run_health_server():
     port = int(os.environ.get("PORT", 10000))
     HTTPServer(("0.0.0.0", port), HealthHandler).serve_forever()
 
+def clear_old_webhooks():
+    try:
+        subs = requests.get(f"{BASE_URL}/subscriptions", headers=HEADERS).json()
+        for s in subs.get("subscriptions", []):
+            url = s.get("url")
+            if url:
+                requests.delete(f"{BASE_URL}/subscriptions", params={"url": url}, headers=HEADERS)
+                print("Deleted old webhook:", url, flush=True)
+    except Exception as e:
+        print("Webhook check:", e, flush=True)
+
 def get_channel_id():
     try:
         r = requests.get(f"{BASE_URL}/chats", headers=HEADERS).json()
@@ -44,7 +55,9 @@ def get_channel_id():
         pass
     return None
 
+clear_old_webhooks()
 CHANNEL_ID = get_channel_id()
+print("Started! CHANNEL_ID =", CHANNEL_ID, flush=True)
 
 def send_message(user_id, text, with_buttons=False):
     payload = {"text": text}
@@ -84,7 +97,8 @@ def ask_ai(question):
         )
         return response.text
     except Exception as e:
-        return f"⚠️ Не удалось получить ответ от ИИ. Попробуйте ещё раз через минуту."
+        print("AI Error:", e, flush=True)
+        return "⚠️ Не удалось получить ответ от ИИ. Попробуйте ещё раз через минуту."
 
 threading.Thread(target=run_health_server, daemon=True).start()
 
@@ -97,6 +111,7 @@ while True:
         res = requests.get(f"{BASE_URL}/updates", headers=HEADERS, params=params, timeout=35).json()
         marker = res.get("marker", marker)
         for upd in res.get("updates", []):
+            print("UPDATE:", upd.get("update_type"), flush=True)
             upd_type = upd.get("update_type")
             if upd_type == "bot_started":
                 uid = upd["user"]["user_id"]
@@ -123,5 +138,6 @@ while True:
                         send_message(uid, answer)
                     else:
                         send_message(uid, "Доступ к ИИ-юристу открыт только подписчикам канала «Твой юрист» ⚖️", True)
-    except Exception:
+    except Exception as e:
+        print("Loop error:", e, flush=True)
         time.sleep(3)
