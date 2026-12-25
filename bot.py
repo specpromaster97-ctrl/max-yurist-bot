@@ -91,7 +91,7 @@ def is_subscribed(user_id):
 def ask_ai(question):
     try:
         response = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-2.5-flash-lite",
             contents=question,
             config=types.GenerateContentConfig(system_instruction=SYSTEM_PROMPT)
         )
