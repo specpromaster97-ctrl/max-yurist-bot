@@ -9,10 +9,10 @@ from google.genai import types
 MAX_TOKEN = os.environ.get("MAX_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_KEY")
 CHANNEL_ID = "@se1000019555_biz"
-CHANNEL_URL = "https://max.ru"
+CHANNEL_URL = "https://max.ru/se1000019555_biz"
 
 client = genai.Client(api_key=GEMINI_KEY)
-BASE_URL = "https://max.ru"
+BASE_URL = "https://platform-api.max.ru"
 HEADERS = {"Authorization": MAX_TOKEN}
 
 SYSTEM_PROMPT = (
