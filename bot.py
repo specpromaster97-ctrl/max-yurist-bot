@@ -8,10 +8,11 @@ from google.genai import types
 
 MAX_TOKEN = os.environ.get("MAX_TOKEN")
 GEMINI_KEY = os.environ.get("GEMINI_KEY")
+CHANNEL_ID = os.environ.get("CHANNEL_ID", "").strip()
 CHANNEL_URL = "https://max.ru" + "/se1000019555_biz"
 
 client = genai.Client(api_key=GEMINI_KEY)
-BASE_URL = "https://platform-api." + "max.ru"
+BASE_URL = "https://platform-api2." + "max.ru"
 HEADERS = {"Authorization": MAX_TOKEN}
 
 SYSTEM_PROMPT = (
@@ -24,7 +25,6 @@ SYSTEM_PROMPT = (
     "«⚠️ Ответ подготовлен ИИ в справочных целях и не заменяет очную консультацию юриста»."
 )
 
-# Хранилище истории диалогов в оперативной памяти: {user_id: [список сообщений]}
 user_histories = {}
 MAX_HISTORY_MESSAGES = 12
 
@@ -39,34 +39,6 @@ class HealthHandler(BaseHTTPRequestHandler):
 def run_health_server():
     port = int(os.environ.get("PORT", 10000))
     HTTPServer(("0.0.0.0", port), HealthHandler).serve_forever()
-
-def clear_old_webhooks():
-    try:
-        subs = requests.get(f"{BASE_URL}/subscriptions", headers=HEADERS).json()
-        for s in subs.get("subscriptions", []):
-            url = s.get("url")
-            if url:
-                requests.delete(f"{BASE_URL}/subscriptions", params={"url": url}, headers=HEADERS)
-                print("Deleted old webhook:", url, flush=True)
-    except Exception as e:
-        print("Webhook check:", e, flush=True)
-
-def get_channel_id():
-    try:
-        r = requests.get(f"{BASE_URL}/chats", headers=HEADERS).json()
-        print("CHATS LIST:", r, flush=True)
-        for ch in r.get("chats", []):
-            title = str(ch.get("title", ""))
-            link = str(ch.get("link", ""))
-            if "Твой юрист" in title or "se1000019555_biz" in link:
-                return ch.get("chat_id")
-    except Exception as e:
-        print("Get channel error:", e, flush=True)
-    return None
-
-clear_old_webhooks()
-CHANNEL_ID = get_channel_id()
-print("Started! CHANNEL_ID =", CHANNEL_ID, flush=True)
 
 def send_message(user_id, text, with_buttons=False):
     payload = {"text": text}
@@ -83,11 +55,8 @@ def send_message(user_id, text, with_buttons=False):
     requests.post(f"{BASE_URL}/messages", params={"user_id": user_id}, headers=HEADERS, json=payload)
 
 def is_subscribed(user_id):
-    global CHANNEL_ID
     if not CHANNEL_ID:
-        CHANNEL_ID = get_channel_id()
-    if not CHANNEL_ID:
-        print("ERROR: CHANNEL_ID not found!", flush=True)
+        print("ERROR: CHANNEL_ID is empty!", flush=True)
         return False
     try:
         resp = requests.get(
@@ -95,7 +64,7 @@ def is_subscribed(user_id):
             params={"user_ids": user_id},
             headers=HEADERS
         )
-        print(f"SUB CHECK user={user_id}: status={resp.status_code} body={resp.text}", flush=True)
+        print(f"SUB CHECK user={user_id} chat={CHANNEL_ID}: status={resp.status_code} body={resp.text}", flush=True)
         if resp.status_code == 200:
             members = resp.json().get("members", [])
             return len(members) > 0
@@ -123,6 +92,7 @@ def ask_ai(user_id, question):
         return "⚠️ Не удалось получить ответ от ИИ. Попробуйте повторить ваш вопрос через минуту."
 
 threading.Thread(target=run_health_server, daemon=True).start()
+print("Started! CHANNEL_ID =", CHANNEL_ID, flush=True)
 
 marker = None
 while True:
@@ -134,7 +104,12 @@ while True:
         marker = res.get("marker", marker)
         for upd in res.get("updates", []):
             upd_type = upd.get("update_type")
-            if upd_type == "bot_started":
+            if upd_type == "bot_added":
+                detected_id = str(upd.get("chat_id", ""))
+                print("BOT ADDED TO CHANNEL! NEW CHANNEL_ID =", detected_id, flush=True)
+                if detected_id:
+                    CHANNEL_ID = detected_id
+            elif upd_type == "bot_started":
                 uid = upd["user"]["user_id"]
                 user_histories.pop(uid, None)
                 send_message(
