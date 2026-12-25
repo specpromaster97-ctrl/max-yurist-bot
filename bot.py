@@ -12,7 +12,7 @@ CHANNEL_ID = os.environ.get("CHANNEL_ID", "").strip()
 CHANNEL_URL = "https://max.ru" + "/se1000019555_biz"
 
 client = genai.Client(api_key=GEMINI_KEY)
-BASE_URL = "https://platform-api2." + "max.ru"
+BASE_URL = "https://platform-api." + "max.ru"
 HEADERS = {"Authorization": MAX_TOKEN}
 
 SYSTEM_PROMPT = (
